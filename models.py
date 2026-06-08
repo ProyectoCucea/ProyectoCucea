@@ -146,6 +146,7 @@ class PendingRegistro(db.Model):
     nombre = db.Column(db.String(100), nullable=False)
     password_hash = db.Column(db.String(256), nullable=False)
     codigo = db.Column(db.String(6), nullable=False)  # Código de 6 dígitos enviado por correo
+    estatus = db.Column(db.String(20), nullable=False, default='pendiente')  # pendiente | verificado
     creado_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 

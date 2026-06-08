@@ -1,0 +1,40 @@
+{#
+  Página de verificación por código de 6 dígitos enviado al correo del usuario.
+#}
+{% extends "base/layout.html" %}
+{% block title %}Verificar correo{% endblock %}
+
+{% block content %}
+<div class="auth-container">
+    <div class="auth-card">
+        <h1>Verifica tu correo</h1>
+        <p class="auth-hint">
+            Enviamos un código de 6 dígitos a <strong>{{ email }}</strong>.
+            Ingrésalo abajo para completar tu registro.
+        </p>
+
+        <form id="form-verificar" class="auth-form" novalidate>
+            <input type="hidden" id="verificar-email" value="{{ email }}">
+            <div class="form-group">
+                <label for="codigo">Código de verificación</label>
+                <input type="text" id="codigo" name="codigo" required
+                       inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                       placeholder="000000" autocomplete="one-time-code"
+                       class="text-center" style="letter-spacing: 0.5em; font-size: 1.25rem;">
+            </div>
+            <p id="verificar-mensaje" class="auth-hint" role="alert" hidden></p>
+            <button type="submit" id="btn-verificar" class="btn btn--primary btn-block">
+                Verificar código
+            </button>
+        </form>
+
+        <p class="auth-footer">
+            ¿No recibiste el código? <a href="{{ url_for('auth_registro') }}">Volver a registrarse</a>
+        </p>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/verificar.js') }}"></script>
+{% endblock %}

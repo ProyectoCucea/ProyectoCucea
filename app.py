@@ -18,6 +18,7 @@ Gamificación: cantidad_gasto por presupuesto (solo al crear); Total Invertido e
 
 from datetime import datetime, date, timedelta
 from pathlib import Path
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -27,14 +28,21 @@ if not _env_path.exists():
     _env_path.write_text('SECRET_KEY=clave-secreta-cambiar-en-produccion\n', encoding='utf-8')
 load_dotenv(_env_path)
 
+logging.basicConfig(
+    level=logging.INFO,
+    format='[%(asctime)s] %(levelname)s in %(name)s: %(message)s',
+)
+
 from flask import Flask, render_template, redirect, url_for, flash, request, abort, jsonify
 from flask_login import login_user, logout_user, login_required, current_user
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func
 
 from config import Config
-from extensions import db, login_manager
-from models import Usuario, Presupuesto, Comentario, CarruselSlide, ContenidoSite, VotoPresupuesto
+from extensions import db, login_manager, mail
+from models import Usuario, Presupuesto, Comentario, CarruselSlide, ContenidoSite, VotoPresupuesto, PendingRegistro
+from utils.email_verification import generar_codigo_verificacion, enviar_codigo_verificacion
+from utils.mail_config import apply_mail_config
 
 
 # =============================================================================
@@ -42,6 +50,17 @@ from models import Usuario, Presupuesto, Comentario, CarruselSlide, ContenidoSit
 # =============================================================================
 # Solo correos @alumnos.udg.mx y @academicos.udg.mx pueden registrarse e iniciar sesión.
 DOMINIOS_PERMITIDOS = ('alumnos.udg.mx', 'academicos.udg.mx')
+
+def correo_permitido(email, config):
+    """Valida formato y dominio. En etapa de pruebas acepta cualquier dominio si PERMITIR_CUALQUIER_DOMINIO=true."""
+    if not email or '@' not in email:
+        return False
+    if config.get('PERMITIR_CUALQUIER_DOMINIO', True):
+        return True
+    dominio = email.split('@')[-1].lower()
+    dominios = config.get('DOMINIOS_PERMITIDOS', DOMINIOS_PERMITIDOS)
+    return dominio in dominios
+
 
 CATEGORIAS = [
     'Infraestructura',
@@ -63,12 +82,32 @@ def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
 
+    mail_info = apply_mail_config(app)
+
     # -------------------------------------------------------------------------
-    # Inicializar extensiones: SQLAlchemy, Flask-Login, CSRF
+    # Inicializar extensiones: SQLAlchemy, Flask-Login, Mail, CSRF
     # -------------------------------------------------------------------------
     db.init_app(app)
     login_manager.init_app(app)
+    mail.init_app(app)
     CSRFProtect(app)
+
+    if not mail_info['username'] or not mail_info['password_ok']:
+        app.logger.warning(
+            '[MAIL] Credenciales SMTP no detectadas. Configura .env y reinicia.'
+        )
+    else:
+        masked = (
+            f'{mail_info["username"][:2]}***@{mail_info["username"].split("@")[-1]}'
+            if '@' in mail_info['username'] else mail_info['username']
+        )
+        app.logger.info(
+            '[MAIL] SMTP listo: %s:%s | tls=%s | usuario=%s',
+            app.config.get('MAIL_SERVER'),
+            app.config.get('MAIL_PORT'),
+            app.config.get('MAIL_USE_TLS'),
+            masked,
+        )
 
     # -------------------------------------------------------------------------
     # Flask-Login: Callback para cargar usuario desde la base de datos.
@@ -362,9 +401,8 @@ def create_app(config_class=Config):
         if request.method == 'POST':
             email = request.form.get('email', '').strip().lower()
             password = request.form.get('password', '')
-            dominio = email.split('@')[-1].lower() if '@' in email else ''
-            if not email or '@' not in email or dominio not in DOMINIOS_PERMITIDOS:
-                flash('Solo correos @alumnos.udg.mx y @academicos.udg.mx pueden iniciar sesión.', 'error')
+            if not correo_permitido(email, app.config):
+                flash('Correo electrónico no válido o dominio no permitido.', 'error')
                 return render_template('auth/login.html')
 
             usuario = Usuario.query.filter_by(email=email).first()
@@ -381,8 +419,8 @@ def create_app(config_class=Config):
     @app.route('/auth/registro', methods=['GET', 'POST'])
     def auth_registro():
         """
-        Registro directo: guarda usuario en la BD, inicia sesión automáticamente y redirige al index.
-        Solo @alumnos.udg.mx y @academicos.udg.mx. Todos los usuarios nuevos tienen is_admin=True.
+        Registro con verificación por correo: guarda datos en PendingRegistro, envía código de 6 dígitos
+        y redirige a la pantalla de verificación. La cuenta se crea al validar el código.
         """
         if current_user.is_authenticated:
             return redirect(url_for('index'))
@@ -393,9 +431,8 @@ def create_app(config_class=Config):
             password = request.form.get('password', '')
             password_confirm = request.form.get('password_confirm', '')
 
-            dominio = email.split('@')[-1].lower() if '@' in email else ''
-            if not email or '@' not in email or dominio not in DOMINIOS_PERMITIDOS:
-                flash('Solo correos @alumnos.udg.mx y @academicos.udg.mx pueden registrarse.', 'error')
+            if not correo_permitido(email, app.config):
+                flash('Correo electrónico no válido o dominio no permitido.', 'error')
                 return render_template('auth/registro.html')
             if password != password_confirm:
                 flash('Las contraseñas no coinciden.', 'error')
@@ -407,23 +444,93 @@ def create_app(config_class=Config):
                 flash('Ya existe una cuenta con ese correo.', 'error')
                 return render_template('auth/registro.html')
 
-            # Regla de oro: primer usuario = admin + super_admin; los siguientes solo admin
-            es_primer_usuario = Usuario.query.count() == 0
-            usuario = Usuario(
+            codigo = generar_codigo_verificacion()
+            temp_user = Usuario()
+            temp_user.set_password(password)
+            password_hash = temp_user.password_hash
+
+            PendingRegistro.query.filter_by(email=email).delete()
+            pendiente = PendingRegistro(
                 email=email,
                 nombre=nombre or email.split('@')[0],
-                es_admin=True,
-                es_super_admin=es_primer_usuario,
+                password_hash=password_hash,
+                codigo=codigo,
+                estatus='pendiente',
             )
-            usuario.set_password(password)
-            db.session.add(usuario)
+            db.session.add(pendiente)
             db.session.commit()
 
-            login_user(usuario)
-            flash(f'Bienvenido, {usuario.nombre}. Cuenta creada correctamente.', 'success')
-            return redirect(url_for('index'))
+            enviado = enviar_codigo_verificacion(mail, email, codigo)
+            if enviado:
+                flash('Te enviamos un código de 6 dígitos a tu correo. Revisa tu bandeja de entrada.', 'success')
+            else:
+                flash(
+                    'No se pudo enviar el correo de verificación. '
+                    'Revisa la configuración SMTP en .env e intenta de nuevo.',
+                    'error',
+                )
+            return redirect(url_for('auth_verificar', email=email))
 
         return render_template('auth/registro.html')
+
+    @app.route('/auth/verificar')
+    def auth_verificar():
+        """Vista para ingresar el código de verificación de 6 dígitos."""
+        if current_user.is_authenticated:
+            return redirect(url_for('index'))
+
+        email = request.args.get('email', '').strip().lower()
+        if not email:
+            flash('Ingresa tu correo desde el formulario de registro.', 'error')
+            return redirect(url_for('auth_registro'))
+
+        return render_template('auth/verificar.html', email=email)
+
+    @app.route('/api/auth/verificar', methods=['POST'])
+    def api_auth_verificar():
+        """Valida el código de 6 dígitos y crea la cuenta del usuario."""
+        data = request.get_json(silent=True) or {}
+        email = (data.get('email') or '').strip().lower()
+        codigo = (data.get('codigo') or '').strip()
+
+        if not email or not codigo:
+            return jsonify({'ok': False, 'error': 'Correo y código son obligatorios.'}), 400
+        if len(codigo) != 6 or not codigo.isdigit():
+            return jsonify({'ok': False, 'error': 'El código debe tener exactamente 6 dígitos.'}), 400
+
+        pendiente = PendingRegistro.query.filter_by(email=email, estatus='pendiente').first()
+        if not pendiente:
+            return jsonify({'ok': False, 'error': 'No hay un registro pendiente para este correo.'}), 404
+
+        minutos = app.config.get('VERIFICATION_CODE_EXPIRY_MINUTES', 15)
+        if datetime.utcnow() - pendiente.creado_at > timedelta(minutes=minutos):
+            db.session.delete(pendiente)
+            db.session.commit()
+            return jsonify({'ok': False, 'error': 'El código expiró. Regístrate de nuevo.'}), 410
+
+        if pendiente.codigo != codigo:
+            return jsonify({'ok': False, 'error': 'Código incorrecto.'}), 400
+
+        es_primer_usuario = Usuario.query.count() == 0
+        usuario = Usuario(
+            email=pendiente.email,
+            nombre=pendiente.nombre,
+            es_admin=True,
+            es_super_admin=es_primer_usuario,
+        )
+        usuario.password_hash = pendiente.password_hash
+
+        pendiente.estatus = 'verificado'
+        db.session.add(usuario)
+        db.session.delete(pendiente)
+        db.session.commit()
+
+        login_user(usuario)
+        return jsonify({
+            'ok': True,
+            'mensaje': f'Bienvenido, {usuario.nombre}. Cuenta verificada correctamente.',
+            'redirect': url_for('index'),
+        })
 
     @app.route('/auth/logout')
     @login_required
@@ -740,6 +847,18 @@ def create_app(config_class=Config):
                     if primer:
                         primer.es_super_admin = True
                         db.session.commit()
+        except Exception:
+            db.session.rollback()
+
+        # Migración pending_registro: columna estatus
+        try:
+            result = db.session.execute(text("PRAGMA table_info(pending_registro)"))
+            columns = [row[1] for row in result.fetchall()]
+            if columns and 'estatus' not in columns:
+                db.session.execute(
+                    text("ALTER TABLE pending_registro ADD COLUMN estatus VARCHAR(20) DEFAULT 'pendiente'")
+                )
+                db.session.commit()
         except Exception:
             db.session.rollback()
 

@@ -28,9 +28,12 @@ class Config:
 
     # -------------------------------------------------------------------------
     # Dominios permitidos: @alumnos.udg.mx y @academicos.udg.mx.
-    # Cualquier otro dominio queda bloqueado.
+    # PERMITIR_CUALQUIER_DOMINIO=true permite Gmail, Outlook, etc. (etapa de pruebas).
     # -------------------------------------------------------------------------
     DOMINIOS_PERMITIDOS = ('alumnos.udg.mx', 'academicos.udg.mx')
+    PERMITIR_CUALQUIER_DOMINIO = os.environ.get(
+        'PERMITIR_CUALQUIER_DOMINIO', 'true'
+    ).lower() in ('true', '1', 'yes')
 
     # -------------------------------------------------------------------------
     # SMTP (Flask-Mail) - Envío real del código de 6 dígitos.
@@ -42,8 +45,14 @@ class Config:
     MAIL_PORT = int(os.environ.get('MAIL_PORT', '587'))
     MAIL_USE_TLS = os.environ.get('MAIL_USE_TLS', 'true').lower() in ('true', '1', 'yes')
     MAIL_USERNAME = os.environ.get('MAIL_USERNAME', '').strip()
-    MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD', '').strip()
-    MAIL_DEFAULT_SENDER = os.environ.get('MAIL_DEFAULT_SENDER', 'noreply@cucea.udg.mx')
+    MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD', '').strip().replace(' ', '')
+    MAIL_USE_SSL = os.environ.get('MAIL_USE_SSL', 'false').lower() in ('true', '1', 'yes')
+    # Gmail exige que el remitente coincida con la cuenta autenticada.
+    MAIL_DEFAULT_SENDER = (
+        os.environ.get('MAIL_DEFAULT_SENDER', '').strip()
+        or MAIL_USERNAME
+        or 'noreply@cucea.udg.mx'
+    )
     VERIFICATION_CODE_EXPIRY_MINUTES = 15
 
     # Google Maps (opcional)

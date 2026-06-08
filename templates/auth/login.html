@@ -11,7 +11,7 @@
 <div class="auth-container">
     <div class="auth-card">
         <h1>Iniciar sesión</h1>
-        <p class="auth-hint">Solo correos <strong>@alumnos.udg.mx</strong> y <strong>@academicos.udg.mx</strong> pueden iniciar sesión.</p>
+        <p class="auth-hint">En esta etapa de pruebas puedes iniciar sesión con cualquier correo verificado (Gmail, Outlook, etc.).</p>
         
         <form method="POST" action="{{ url_for('auth_login') }}" class="auth-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

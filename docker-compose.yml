@@ -1,13 +1,13 @@
 # =============================================================================
 # Docker Compose - Plataforma de Transparencia Presupuestaria CUCEA
 #
-# Uso:
-#   1. Crear .env con MAIL_USERNAME y MAIL_PASSWORD (Gmail: contraseña de aplicación).
-#   2. docker-compose up --build
-#   3. Abrir http://localhost:5000
+# ANTES DE ARRANCAR:
+#   1. copy .env.example .env
+#   2. Edita .env: MAIL_USERNAME + MAIL_PASSWORD (Gmail: contraseña de aplicación, 16 chars sin espacios)
+#   3. docker-compose down && docker-compose up --build
 #
-# Las variables de entorno se cargan desde .env y se pasan al contenedor para
-# que Flask-Mail use las credenciales correctas (sin depender de config hardcoded).
+# Las credenciales se inyectan en runtime vía env_file (no van en la imagen Docker).
+# El contenedor tiene salida a internet por defecto (SMTP smtp.gmail.com:587 no requiere red extra).
 # =============================================================================
 
 services:
@@ -17,16 +17,20 @@ services:
     ports:
       - "5000:5000"
     env_file:
-      - .env
+      - path: .env
+        required: true
     environment:
       - FLASK_DEBUG=1
-      - MAIL_SERVER=smtp.gmail.com
-      - MAIL_PORT=587
-      - MAIL_USE_TLS=true
+      - SECRET_KEY=${SECRET_KEY:-clave-secreta-cambiar-en-produccion}
+      - MAIL_SERVER=${MAIL_SERVER:-smtp.gmail.com}
+      - MAIL_PORT=${MAIL_PORT:-587}
+      - MAIL_USE_TLS=${MAIL_USE_TLS:-true}
+      - MAIL_USE_SSL=false
       - MAIL_USERNAME=${MAIL_USERNAME}
       - MAIL_PASSWORD=${MAIL_PASSWORD}
-      - MAIL_DEFAULT_SENDER=${MAIL_USERNAME}
+      - MAIL_DEFAULT_SENDER=${MAIL_DEFAULT_SENDER}
       - DATABASE_URL=sqlite:///instance/escuela.db
+      - PERMITIR_CUALQUIER_DOMINIO=${PERMITIR_CUALQUIER_DOMINIO:-true}
     volumes:
       - ./instance:/app/instance
     restart: unless-stopped
